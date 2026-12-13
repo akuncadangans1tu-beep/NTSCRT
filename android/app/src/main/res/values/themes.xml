@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Dark egui-style theme, matching the Windows app's dark panels. -->
+    <style name="Theme.NTSCRT" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#1E1E1E</item>
+        <item name="android:statusBarColor">#1E1E1E</item>
+        <item name="android:navigationBarColor">#1E1E1E</item>
+    </style>
+</resources>

@@ -22,3 +22,10 @@ dist/
 # Windows port: librashader checkout (port/fetch-librashader.sh) and Rust builds
 port/vendor/
 port/**/target/
+
+# Android builds and the locally retrieved CI deliverable
+.gradle/
+android/**/build/
+ntscrt-android-debug.apk
+# The debug APK under android/releases is intentionally checked in for download.
+!android/releases/NTSCRT-Android-debug.apk
