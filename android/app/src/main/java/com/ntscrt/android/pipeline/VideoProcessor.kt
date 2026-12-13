@@ -51,23 +51,13 @@ object VideoProcessor {
         }
     }
 
-    fun readInfo(resolver: ContentResolver, uri: Uri): VideoInfo? {
+    fun readFrame(resolver: ContentResolver, uri: Uri, timeUs: Long): Bitmap? {
         val mmr = MediaMetadataRetriever()
         val pfd = try { resolver.openFileDescriptor(uri, "r") } catch (_: Throwable) { null } ?: return null
         return try {
             mmr.setDataSource(pfd.fileDescriptor)
-            val durationMs = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-            val w = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
-            val h = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
-            val rot = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
-            val fps = if (Build.VERSION.SDK_INT >= 23) {
-                mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE)?.toFloatOrNull()
-                    ?: mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)?.toLongOrNull()?.let { count ->
-                        if (durationMs > 0) (count * 1000f / durationMs) else null
-                    } ?: 30f
-            } else 30f
-            if (w <= 0 || h <= 0) return null
-            VideoInfo(durationMs = durationMs, width = w, height = h, rotation = rot, frameRate = fps.coerceIn(5f, 60f))
+            mmr.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST)
+                ?: mmr.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
         } catch (_: Throwable) {
             null
         } finally {
@@ -105,7 +95,6 @@ object VideoProcessor {
         try {
             mmr.setDataSource(pfd.fileDescriptor)
 
-            // Determine output size from the first frame after pipeline scaling rules.
             val first = mmr.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                 ?: return "Couldn't decode video frame"
             val rotatedFirst = rotateIfNeeded(first, info.rotation)
@@ -138,8 +127,12 @@ object VideoProcessor {
                 val processed = ImagePipeline.process(rotated, settings, i, maxSide)
                 val frameBitmap = scaleTo(processed, outW, outH)
 
-                // Feed encoder input buffer (YUV420 flexible).
-                val inIndex = encoder.dequeueInputBuffer(10_000)
+                var inIndex = encoder.dequeueInputBuffer(10_000)
+                if (inIndex < 0) {
+                    val drained = drain(encoder, muxer, bufferInfo, muxerStarted, trackIndex)
+                    muxerStarted = drained.first; trackIndex = drained.second
+                    inIndex = encoder.dequeueInputBuffer(10_000)
+                }
                 if (inIndex >= 0) {
                     val inputImage = encoder.getInputImage(inIndex)
                     if (inputImage != null) {
@@ -160,7 +153,6 @@ object VideoProcessor {
                 onProgress((i + 1).toFloat() / totalFrames)
             }
 
-            // Signal end of stream.
             val inIndex = encoder.dequeueInputBuffer(10_000)
             if (inIndex >= 0) {
                 encoder.queueInputBuffer(inIndex, 0, 0, totalFrames * frameIntervalUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
@@ -276,12 +268,13 @@ object VideoProcessor {
     ): Pair<Boolean, Int> {
         var muxerStarted = started
         var trackIndex = track
-        val timeoutUs = if (endOfStream) 10_000L else 0L
         while (true) {
+            val timeoutUs = if (endOfStream) 10_000L else 0L
             val outIndex = encoder.dequeueOutputBuffer(bufferInfo, timeoutUs)
             when {
                 outIndex == MediaCodec.INFO_TRY_AGAIN_LATER -> {
                     if (!endOfStream) return muxerStarted to trackIndex
+                    // else keep looping until EOS
                 }
                 outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                     if (!muxerStarted) {
@@ -304,6 +297,9 @@ object VideoProcessor {
                     if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
                         return muxerStarted to trackIndex
                     }
+                }
+                else -> {
+                    if (!endOfStream) return muxerStarted to trackIndex
                 }
             }
             if (!endOfStream && outIndex == MediaCodec.INFO_TRY_AGAIN_LATER) break
