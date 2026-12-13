@@ -20,6 +20,12 @@ Grab the DMG from [**Releases**](../../releases/latest), open it, and drag **NTS
 - Every feature of the Mac app except ProRes export, including the command line and the MCP server. Looks and presets are the same files on both.
 - It's a preview: please open an issue if something misbehaves.
 
+**Android (debug APK):** [download `NTSCRT-Android-debug.apk`](android/releases/NTSCRT-Android-debug.apk).
+- On the Android device, open the downloaded APK from Downloads or your file manager and choose **Install**.
+- If Android blocks it, allow **Install unknown apps** for the browser or file manager you used, then open the APK again.
+- This is an unsigned-for-Play-Store debug build. It installs directly, but it is not published through Google Play.
+- The Android port currently processes still images and exports PNG. It uses the Windows UI layout and includes the shared presets; desktop Media Foundation video and the desktop wgpu CRT renderer are not part of this Android build yet.
+
 ### Requirements
 
 - **Mac:** macOS 14 or later. The app is a universal binary (Apple Silicon + Intel).

@@ -27,3 +27,5 @@ port/**/target/
 .gradle/
 android/**/build/
 ntscrt-android-debug.apk
+# The debug APK under android/releases is intentionally checked in for download.
+!android/releases/NTSCRT-Android-debug.apk
