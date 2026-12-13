@@ -9,7 +9,7 @@ on:
       - ".github/workflows/android-apk.yml"
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-apk:
@@ -58,6 +58,17 @@ jobs:
           name: ntscrt-android-build-log
           path: android-build.log
           if-no-files-found: warn
+
+      - name: Commit build log to branch (debug)
+        if: failure() && steps.build.outcome == 'failure'
+        shell: bash
+        run: |
+          tail -n 400 android-build.log > android-build-error.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -f android-build-error.txt
+          git commit -m "ci: android build error log [skip ci]" || exit 0
+          git push origin HEAD:${GITHUB_REF_NAME}
 
       - name: Upload APK
         uses: actions/upload-artifact@v4

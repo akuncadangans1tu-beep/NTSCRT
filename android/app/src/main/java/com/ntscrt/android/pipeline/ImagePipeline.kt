@@ -829,7 +829,7 @@ object ImagePipeline {
         val vRoll = if (abs(vHold) > 0.02f) {
             // when beyond lock range it rolls; simulate partial roll
             val magnitude = ((abs(vHold) - 0.15f).coerceAtLeast(0f) / 0.85f)
-            ((magnitude * magnitude * h * (if (vHold < 0) -1 else 1) * (0.2f + frame * 0.03f)) .roundToInt()) % h
+            ((magnitude * magnitude * h * (if (vHold < 0) -1 else 1) * (0.2f + frame * 0.03f)).roundToInt()) % h
         } else 0
 
         // Horizontal hold tear

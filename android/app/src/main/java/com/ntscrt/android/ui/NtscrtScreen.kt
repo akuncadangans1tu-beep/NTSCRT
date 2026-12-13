@@ -115,7 +115,7 @@ fun NtscrtScreen(
         ModalNavigationDrawer(
             drawerState = drawerState,
             drawerContent = {
-                ModalDrawerSheet(modifier = Modifier.width(minOf(360, widthDp - 24).dp), drawerContainerColor = PanelBg) {
+                ModalDrawerSheet(modifier = Modifier.width(min(360, widthDp - 24).dp), drawerContainerColor = PanelBg) {
                     sidebar(Modifier.fillMaxSize())
                 }
             }
