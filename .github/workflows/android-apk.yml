@@ -5,14 +5,18 @@ on:
   push:
     branches: ["main", "arena/**"]
     paths:
-      - "android/**"
+      - "android/app/**"
+      - "android/build.gradle.kts"
+      - "android/gradle.properties"
+      - "android/settings.gradle.kts"
       - ".github/workflows/android-apk.yml"
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-apk:
+    if: "!contains(github.event.head_commit.message, '[release-apk]')"
     runs-on: ubuntu-latest
     steps:
       - name: Check out NTSCRT
@@ -59,9 +63,27 @@ jobs:
           path: android-build.log
           if-no-files-found: warn
 
-      - name: Upload APK
+      - name: Upload APK artifact
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: ntscrt-android-debug
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+
+      - name: Commit built APK to releases folder
+        if: success()
+        shell: bash
+        run: |
+          set -e
+          mkdir -p android/releases
+          cp android/app/build/outputs/apk/debug/app-debug.apk android/releases/NTSCRT-Android-debug.apk
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -f android/releases/NTSCRT-Android-debug.apk
+          if git diff --cached --quiet; then
+            echo "APK unchanged; nothing to commit."
+            exit 0
+          fi
+          git commit -m "chore(android): update built debug APK [release-apk]"
+          git push origin HEAD:"${GITHUB_REF_NAME}"
