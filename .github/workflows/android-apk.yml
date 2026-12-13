@@ -63,6 +63,22 @@ jobs:
           path: android-build.log
           if-no-files-found: warn
 
+      - name: Commit build log to branch (debug)
+        if: failure() && steps.build.outcome == 'failure'
+        shell: bash
+        run: |
+          tail -n 400 android-build.log > android-build-error.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git fetch origin "${GITHUB_REF_NAME}"
+          git checkout "${GITHUB_REF_NAME}" || git checkout -B "${GITHUB_REF_NAME}" "origin/${GITHUB_REF_NAME}"
+          git pull --ff-only origin "${GITHUB_REF_NAME}" || true
+          cp /home/runner/work/NTSCRT/NTSCRT/android-build.log android-build-error.txt 2>/dev/null || true
+          tail -n 400 /home/runner/work/NTSCRT/NTSCRT/android-build.log > android-build-error.txt 2>/dev/null || tail -n 400 android-build.log > android-build-error.txt
+          git add -f android-build-error.txt
+          git commit -m "ci: android build error log [skip ci]" || exit 0
+          git push origin HEAD:"${GITHUB_REF_NAME}" 
+
       - name: Upload APK artifact
         if: success()
         uses: actions/upload-artifact@v4

@@ -85,10 +85,18 @@ fun NtscrtScreen(
     processing: Boolean,
     error: String?,
     presetNames: List<String>,
+    isVideo: Boolean = false,
+    videoDurationMs: Long = 0L,
+    videoPositionMs: Long = 0L,
+    exportingVideo: Boolean = false,
+    exportProgress: Float = 0f,
     onOpenImage: () -> Unit,
+    onOpenVideo: () -> Unit = {},
+    onSeekVideo: (Long) -> Unit = {},
     onClear: () -> Unit,
     onPreset: (String) -> Unit,
     onExport: () -> Unit,
+    onExportVideo: () -> Unit = {},
 ) {
     val configuration = LocalConfiguration.current
     val widthDp = configuration.screenWidthDp
@@ -104,7 +112,12 @@ fun NtscrtScreen(
             sourceName = sourceName,
             error = error,
             presetNames = presetNames,
+            isVideo = isVideo,
+            videoDurationMs = videoDurationMs,
+            videoPositionMs = videoPositionMs,
+            onSeekVideo = onSeekVideo,
             onOpenImage = onOpenImage,
+            onOpenVideo = onOpenVideo,
             onClear = onClear,
             onPreset = onPreset,
             modifier = mod,
@@ -126,10 +139,12 @@ fun NtscrtScreen(
                     presetNames = presetNames,
                     onPreset = onPreset,
                     onExport = onExport,
+                    onExportVideo = onExportVideo,
+                    isVideo = isVideo,
                     menu = { scope.launch { drawerState.open() } },
                     compact = true,
                 )
-                PreviewPane(settings, onSettings, source, processed, processing, Modifier.weight(1f).fillMaxWidth())
+                PreviewPane(settings, onSettings, source, processed, processing, exportingVideo, exportProgress, Modifier.weight(1f).fillMaxWidth())
             }
         }
     } else {
@@ -140,12 +155,14 @@ fun NtscrtScreen(
                 presetNames = presetNames,
                 onPreset = onPreset,
                 onExport = onExport,
+                onExportVideo = onExportVideo,
+                isVideo = isVideo,
                 menu = null,
                 compact = false,
             )
             Row(Modifier.fillMaxSize()) {
                 sidebar(Modifier.width(340.dp).fillMaxHeight())
-                PreviewPane(settings, onSettings, source, processed, processing, Modifier.weight(1f).fillMaxHeight())
+                PreviewPane(settings, onSettings, source, processed, processing, exportingVideo, exportProgress, Modifier.weight(1f).fillMaxHeight())
             }
         }
     }
@@ -157,6 +174,8 @@ private fun TopBar(
     presetNames: List<String>,
     onPreset: (String) -> Unit,
     onExport: () -> Unit,
+    onExportVideo: () -> Unit,
+    isVideo: Boolean,
     menu: (() -> Unit)?,
     compact: Boolean,
 ) {
@@ -194,6 +213,9 @@ private fun TopBar(
                 }
             }
             Spacer(Modifier.weight(1f))
+            if (isVideo) {
+                TextButton(onClick = onExportVideo) { Text("Export video") }
+            }
             TextButton(onClick = onExport) { Text("Export PNG") }
         }
     }
@@ -207,7 +229,12 @@ private fun Sidebar(
     sourceName: String?,
     error: String?,
     presetNames: List<String>,
+    isVideo: Boolean,
+    videoDurationMs: Long,
+    videoPositionMs: Long,
+    onSeekVideo: (Long) -> Unit,
     onOpenImage: () -> Unit,
+    onOpenVideo: () -> Unit,
     onClear: () -> Unit,
     onPreset: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -222,7 +249,18 @@ private fun Sidebar(
         // ---- Source ----
         SectionHeader(Panel.SOURCE, settings, onSettings)
         if (Panel.SOURCE in settings.openPanels) {
-            SourcePanel(source, sourceName, error, onOpenImage, onClear)
+            SourcePanel(
+                source = source,
+                sourceName = sourceName,
+                error = error,
+                isVideo = isVideo,
+                videoDurationMs = videoDurationMs,
+                videoPositionMs = videoPositionMs,
+                onSeekVideo = onSeekVideo,
+                onOpen = onOpenImage,
+                onOpenVideo = onOpenVideo,
+                onClear = onClear,
+            )
         }
         sectionDivider()
 
@@ -344,6 +382,8 @@ private fun PreviewPane(
     source: Bitmap?,
     processed: Bitmap?,
     processing: Boolean,
+    exportingVideo: Boolean = false,
+    exportProgress: Float = 0f,
     modifier: Modifier = Modifier,
 ) {
     Column(modifier.background(Color(0xFF111111))) {
@@ -369,13 +409,14 @@ private fun PreviewPane(
                     Text("Crop · Digital · NTSC · Downscale · VCR · Glitch · CRT", color = Color(0xFF5E5A56), fontSize = 11.sp)
                 }
             }
-            if (processing) {
+            if (processing || exportingVideo) {
                 Surface(
                     Modifier.align(Alignment.TopCenter).padding(12.dp),
                     color = Color(0xCC292929),
                     shape = RoundedCornerShape(6.dp)
                 ) {
-                    Text("Processing…", Modifier.padding(horizontal = 14.dp, vertical = 8.dp), color = Color(0xFFE6D3B3), fontSize = 12.sp)
+                    val label = if (exportingVideo) "Exporting video… ${(exportProgress * 100).toInt()}%" else "Processing…"
+                    Text(label, Modifier.padding(horizontal = 14.dp, vertical = 8.dp), color = Color(0xFFE6D3B3), fontSize = 12.sp)
                 }
             }
         }

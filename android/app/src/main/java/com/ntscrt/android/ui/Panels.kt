@@ -25,19 +25,55 @@ import com.ntscrt.android.pipeline.CrtShader
 import com.ntscrt.android.pipeline.DownscaleMethod
 
 @Composable
-fun SourcePanel(source: Bitmap?, sourceName: String?, error: String?, onOpen: () -> Unit, onClear: () -> Unit) {
+fun SourcePanel(
+    source: Bitmap?,
+    sourceName: String?,
+    error: String?,
+    isVideo: Boolean = false,
+    videoDurationMs: Long = 0L,
+    videoPositionMs: Long = 0L,
+    onSeekVideo: ((Long) -> Unit)? = null,
+    onOpen: () -> Unit,
+    onOpenVideo: (() -> Unit)? = null,
+    onClear: () -> Unit,
+) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Button(onClick = onOpen) { Text("Open…") }
-        if (source != null) TextButton(onClick = onClear) { Text("Clear") }
+        Button(onClick = onOpen) { Text("Open image") }
+        if (onOpenVideo != null) {
+            TextButton(onClick = onOpenVideo) { Text("Open video") }
+        }
+        if (source != null || isVideo) TextButton(onClick = onClear) { Text("Clear") }
     }
-    if (sourceName != null && source != null) {
+    if (sourceName != null) {
         Text(sourceName, color = TextMain, maxLines = 1)
-        Text("${source.width} × ${source.height} px", color = TextMuted, fontSize = 12.sp)
+        if (source != null) Text("${source.width} × ${source.height} px" + if (isVideo) "  •  video frame" else "", color = TextMuted, fontSize = 12.sp)
+        if (isVideo) {
+            Text("${formatMs(videoPositionMs)} / ${formatMs(videoDurationMs)}", color = TextDim, fontSize = 12.sp)
+            if (onSeekVideo != null && videoDurationMs > 0L) {
+                SliderRow(
+                    label = "Video time",
+                    value = videoPositionMs.toFloat(),
+                    range = 0f..videoDurationMs.toFloat(),
+                    onChange = { onSeekVideo(it.toLong()) },
+                    suffix = " ms",
+                    step = 100f
+                )
+            }
+            Note("Video processing: scrub to preview a frame, then Export video to render the full clip.")
+        }
     } else {
-        Note("Open a picture (PNG, JPEG, HEIC/WebP), or load a preset.")
+        Note("Open a picture (PNG, JPEG, WebP) or a video, or load a preset.")
     }
     Note("Pipeline: crop → digital camera/codec → NTSC signal → downscale → VCR/glitch → CRT.")
     if (error != null) Text(error, color = Color(0xFFFF8070), fontSize = 12.sp)
+}
+
+private fun formatMs(ms: Long): String {
+    val totalSec = (ms / 1000).toInt().coerceAtLeast(0)
+    val m = totalSec / 60
+    val s = totalSec % 60
+    val tenth = ((ms % 1000) / 100).toInt()
+    return "%d:%02d.%d".format(m, s, tenth)
 }
 
 @Composable

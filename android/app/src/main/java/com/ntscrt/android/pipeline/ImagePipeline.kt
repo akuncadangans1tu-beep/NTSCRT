@@ -1,7 +1,6 @@
 package com.ntscrt.android.pipeline
 
 import android.graphics.Bitmap
-import android.graphics.Color
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.exp
@@ -13,7 +12,6 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
-import kotlin.random.Random
 
 /**
  * Software pipeline for the Android port.
@@ -21,14 +19,14 @@ import kotlin.random.Random
  * Stage order matches the desktop engine:
  *   crop -> digital video -> NTSC -> downscale -> VCR/glitch -> CRT -> screen loop
  *
- * This is a faithful CPU implementation of the major processes (no native Rust
- * engine on-device in this build). It is intentionally deterministic for a
- * given (settings, frame, seed) so previews are stable.
+ * CPU implementation tuned for older phones: direct pixel buffers, a tiny
+ * xorshift PRNG, fewer allocations/copies, and a configurable working resolution.
+ * Deterministic for a given (settings, frame, seed) so previews are stable.
  */
 object ImagePipeline {
 
-    fun process(input: Bitmap, settings: AppSettings, frame: Int = 0): Bitmap {
-        var bmp = limitTo(input, 1600)
+    fun process(input: Bitmap, settings: AppSettings, frame: Int = 0, maxSide: Int = 1280): Bitmap {
+        var bmp = limitTo(input, maxSide)
         if (settings.crop.enabled) bmp = crop(bmp, settings.crop)
         if (settings.digital.enabled) bmp = digital(bmp, settings.digital, frame)
         if (settings.ntsc.enabled) bmp = ntsc(bmp, settings.ntsc, frame)
@@ -62,11 +60,13 @@ object ImagePipeline {
         return Bitmap.createBitmap(source, left, top, ww, hh)
     }
 
-    private fun clamp255(v: Int): Int = v.coerceIn(0, 255)
-    private fun clamp255(v: Float): Int = v.roundToInt().coerceIn(0, 255)
-    private fun clamp01(v: Float): Float = v.coerceIn(0f, 1f)
-    private fun luma(r: Int, g: Int, b: Int): Float = 0.299f * r + 0.587f * g + 0.114f * b
-    private fun lerp(a: Float, b: Float, t: Float): Float = a + (b - a) * t
+    private inline fun clamp255(v: Int): Int = clamp255i(v)
+    private inline fun clamp255(v: Float): Int = clamp255f(v)
+    private inline fun clamp01(v: Float): Float = v.coerceIn(0f, 1f)
+    private inline fun luma(r: Int, g: Int, b: Int): Float = lumf(r, g, b)
+    private inline fun lerp(a: Float, b: Float, t: Float): Float = a + (b - a) * t
+    private inline fun rgb(r: Int, g: Int, b: Int): Int = packRgb(r, g, b)
+    private inline fun rgbf(r: Float, g: Float, b: Float): Int = packRgb(clamp255f(r), clamp255f(g), clamp255f(b))
 
     private fun Bitmap.toPixels(): IntArray {
         val p = IntArray(width * height)
@@ -81,7 +81,7 @@ object ImagePipeline {
         val w = src.width; val h = src.height
         val p = src.toPixels()
         val out = IntArray(p.size)
-        val rnd = Random(frame * 131 + d.sensorNoise.hashCode())
+        val rnd = XorShift32(frame * 131 + d.sensorNoise.hashCode())
 
         // 1) Capture: field selection + smear
         val fieldMode = d.fields.coerceIn(0, 3)
@@ -100,10 +100,10 @@ object ImagePipeline {
                 val x1 = (x + radius).coerceAtMost(w - 1)
                 for (sx in x0..x1) {
                     val c = p[srcY * w + sx]
-                    r += Color.red(c); g += Color.green(c); b += Color.blue(c); n++
+                    r += pr(c); g += pg(c); b += pb(c); n++
                 }
                 val i = y * w + x
-                work[i] = Color.rgb(clamp255(r / n), clamp255(g / n), clamp255(b / n))
+                work[i] = rgb(clamp255(r / n), clamp255(g / n), clamp255(b / n))
             }
         }
 
@@ -115,9 +115,9 @@ object ImagePipeline {
             for (x in 0 until w) {
                 val i = y * w + x
                 val c = work[i]
-                var r = Color.red(c).toFloat()
-                var g = Color.green(c).toFloat()
-                var b = Color.blue(c).toFloat()
+                var r = pr(c).toFloat()
+                var g = pg(c).toFloat()
+                var b = pb(c).toFloat()
                 val lum = luma(r.toInt(), g.toInt(), b.toInt()) / 255f
                 // CCD response: simple gamma-ish curve
                 val response = 1f - d.ccdResponse * 0.6f
@@ -140,7 +140,7 @@ object ImagePipeline {
                 r = gray + (r - gray) * sat
                 g = gray + (g - gray) * sat
                 b = gray + (b - gray) * sat
-                out[i] = Color.rgb(clamp255(r), clamp255(g), clamp255(b))
+                out[i] = rgb(clamp255(r), clamp255(g), clamp255(b))
             }
         }
 
@@ -151,13 +151,13 @@ object ImagePipeline {
                 for (x in 1 until w - 1) {
                     val i = y * w + x
                     val l = out[i - 1]; val r = out[i + 1]
-                    val edge = ((Color.red(r) - Color.red(l)) + (Color.green(r) - Color.green(l)) + (Color.blue(r) - Color.blue(l))) / (3f * 255f)
+                    val edge = ((pr(r) - pr(l)) + (pg(r) - pg(l)) + (pb(r) - pb(l))) / (3f * 255f)
                     val moire = sin((x * 0.65 + y * 0.17 + frame * 0.03) * PI).toFloat() * edge * 48f * amp
                     if (abs(moire) > 0.1f) {
-                        out[i] = Color.rgb(
-                            clamp255(Color.red(out[i]) + moire),
-                            clamp255(Color.green(out[i]) - moire * 0.6f),
-                            clamp255(Color.blue(out[i]) + moire * 0.4f)
+                        out[i] = rgb(
+                            clamp255(pr(out[i]) + moire),
+                            clamp255(pg(out[i]) - moire * 0.6f),
+                            clamp255(pb(out[i]) + moire * 0.4f)
                         )
                     }
                 }
@@ -188,10 +188,10 @@ object ImagePipeline {
         val blurred = boxBlur(src, w, h, max(1, radius.roundToInt()))
         val out = IntArray(src.size)
         for (i in src.indices) {
-            val r = Color.red(src[i]) + ((Color.red(src[i]) - Color.red(blurred[i])) * amount)
-            val g = Color.green(src[i]) + ((Color.green(src[i]) - Color.green(blurred[i])) * amount)
-            val b = Color.blue(src[i]) + ((Color.blue(src[i]) - Color.blue(blurred[i])) * amount)
-            out[i] = Color.rgb(clamp255(r), clamp255(g), clamp255(b))
+            val r = pr(src[i]) + ((pr(src[i]) - pr(blurred[i])) * amount)
+            val g = pg(src[i]) + ((pg(src[i]) - pg(blurred[i])) * amount)
+            val b = pb(src[i]) + ((pb(src[i]) - pb(blurred[i])) * amount)
+            out[i] = rgb(clamp255(r), clamp255(g), clamp255(b))
         }
         return out
     }
@@ -204,32 +204,32 @@ object ImagePipeline {
         for (y in 0 until h) {
             var rs = 0; var gs = 0; var bs = 0; var count = 0
             for (x in -rad..rad) {
-                val sx = x.coerceIn(0, w - 1); val c = src[y * w + sx]; rs += Color.red(c); gs += Color.green(c); bs += Color.blue(c); count++
+                val sx = x.coerceIn(0, w - 1); val c = src[y * w + sx]; rs += pr(c); gs += pg(c); bs += pb(c); count++
             }
             for (x in 0 until w) {
-                tmp[y * w + x] = Color.rgb(rs / count, gs / count, bs / count)
+                tmp[y * w + x] = rgb(rs / count, gs / count, bs / count)
                 val removeX = (x - rad).coerceIn(0, w - 1)
                 val addX = (x + rad + 1).coerceIn(0, w - 1)
                 val rc = src[y * w + removeX]; val ac = src[y * w + addX]
-                rs += Color.red(ac) - Color.red(rc)
-                gs += Color.green(ac) - Color.green(rc)
-                bs += Color.blue(ac) - Color.blue(rc)
+                rs += pr(ac) - pr(rc)
+                gs += pg(ac) - pg(rc)
+                bs += pb(ac) - pb(rc)
             }
         }
         // vertical
         for (x in 0 until w) {
             var rs = 0; var gs = 0; var bs = 0; var count = 0
             for (y in -rad..rad) {
-                val sy = y.coerceIn(0, h - 1); val c = tmp[sy * w + x]; rs += Color.red(c); gs += Color.green(c); bs += Color.blue(c); count++
+                val sy = y.coerceIn(0, h - 1); val c = tmp[sy * w + x]; rs += pr(c); gs += pg(c); bs += pb(c); count++
             }
             for (y in 0 until h) {
-                out[y * w + x] = Color.rgb(rs / count, gs / count, bs / count)
+                out[y * w + x] = rgb(rs / count, gs / count, bs / count)
                 val removeY = (y - rad).coerceIn(0, h - 1)
                 val addY = (y + rad + 1).coerceIn(0, h - 1)
                 val rc = tmp[removeY * w + x]; val ac = tmp[addY * w + x]
-                rs += Color.red(ac) - Color.red(rc)
-                gs += Color.green(ac) - Color.green(rc)
-                bs += Color.blue(ac) - Color.blue(rc)
+                rs += pr(ac) - pr(rc)
+                gs += pg(ac) - pg(rc)
+                bs += pb(ac) - pb(rc)
             }
         }
         return out
@@ -239,10 +239,10 @@ object ImagePipeline {
         val out = IntArray(a.size)
         val it = 1f - t
         for (i in a.indices) {
-            out[i] = Color.rgb(
-                clamp255(Color.red(a[i]) * it + Color.red(b[i]) * t),
-                clamp255(Color.green(a[i]) * it + Color.green(b[i]) * t),
-                clamp255(Color.blue(a[i]) * it + Color.blue(b[i]) * t)
+            out[i] = rgb(
+                clamp255(pr(a[i]) * it + pr(b[i]) * t),
+                clamp255(pg(a[i]) * it + pg(b[i]) * t),
+                clamp255(pb(a[i]) * it + pb(b[i]) * t)
             )
         }
         return out
@@ -252,8 +252,10 @@ object ImagePipeline {
         val q = d.quality.coerceIn(0f, 1f)
         val block = if (d.blockSize == 0) 8 else 16
         val chromaMode = d.chroma.coerceIn(0, 3) // 0 444,1 422,2 420,3 411
+        val hasEffect = q < 0.999f || d.dataLoss > 0.001f || d.datamosh > 0.001f || chromaMode != 0 || d.codec == 1 || d.bitrateLimit > 0.001f || d.fixedBitrate > 0.001f
+        if (!hasEffect) return src
         val out = src.copyOf()
-        val rnd = Random(frame * 991 + 77)
+        val rnd = XorShift32(frame * 991 + 77)
         val quant = (1f + (1f - q) * 28f)
 
         // Chroma subsampling
@@ -291,7 +293,7 @@ object ImagePipeline {
                         for (dy in 0 until chromaH) for (dx in 0 until chromaW) {
                             val sx = (srcBx + (xx + dx).coerceAtMost(bw - 1)).coerceIn(0, w - 1)
                             val sy = (srcBy + (yy + dy).coerceAtMost(bh - 1)).coerceIn(0, h - 1)
-                            val c = src[sy * w + sx]; cR += Color.red(c); cG += Color.green(c); cB += Color.blue(c); n++
+                            val c = src[sy * w + sx]; cR += pr(c); cG += pg(c); cB += pb(c); n++
                         }
                         val rr = cR / n; val gg = cG / n; val bb = cB / n
                         val cb = (bb - (0.299f * rr + 0.587f * gg + 0.114f * bb))
@@ -311,17 +313,17 @@ object ImagePipeline {
                         if (lost) {
                             // hold previous block / smear
                             val prev = out[((dy - 1).coerceAtLeast(0)) * w + dx]
-                            out[di] = Color.rgb(
-                                clamp255(Color.red(prev) * 0.85f + rnd.nextInt(-20, 21)),
-                                clamp255(Color.green(prev) * 0.85f + rnd.nextInt(-20, 21)),
-                                clamp255(Color.blue(prev) * 0.85f + rnd.nextInt(-20, 21))
+                            out[di] = rgb(
+                                clamp255(pr(prev) * 0.85f + rnd.nextInt(-20, 21)),
+                                clamp255(pg(prev) * 0.85f + rnd.nextInt(-20, 21)),
+                                clamp255(pb(prev) * 0.85f + rnd.nextInt(-20, 21))
                             )
                             continue
                         }
                         val c = src[si]
-                        var r = Color.red(c).toFloat()
-                        var g = Color.green(c).toFloat()
-                        var b = Color.blue(c).toFloat()
+                        var r = pr(c).toFloat()
+                        var g = pg(c).toFloat()
+                        var b = pb(c).toFloat()
                         val yv = 0.299f * r + 0.587f * g + 0.114f * b
 
                         // Chroma subsample: pull chroma toward block average depending on mode
@@ -367,7 +369,7 @@ object ImagePipeline {
                             nb = quantize(nb, max(4, (64 - crush * 48).roundToInt()))
                         }
 
-                        out[di] = Color.rgb(clamp255(nr), clamp255(ng), clamp255(nb))
+                        out[di] = rgb(clamp255(nr), clamp255(ng), clamp255(nb))
                     }
                 }
                 bx += block
@@ -389,7 +391,7 @@ object ImagePipeline {
         val w = src.width; val h = src.height
         val inp = src.toPixels()
         val out = IntArray(inp.size)
-        val rnd = Random(n.randomSeed + frame * 1009 + 41)
+        val rnd = XorShift32(n.randomSeed + frame * 1009 + 41)
         val bwScale = (if (n.scaleWithVideoSize) n.bandwidthScale else n.bandwidthScale).coerceIn(0.125f, 3f)
         val vScale = n.verticalScale.coerceIn(0.125f, 3f)
         val smearPx = (n.lumaSmear * 10f * bwScale).roundToInt()
@@ -446,13 +448,13 @@ object ImagePipeline {
                 var rAcc = 0f; var gAcc = 0f; var bAcc = 0f; var wAcc = 0f
                 val radius = max(0, smearPx)
                 if (radius <= 0) {
-                    val c = inp[rowOff + sx]; rAcc = Color.red(c).toFloat(); gAcc = Color.green(c).toFloat(); bAcc = Color.blue(c).toFloat(); wAcc = 1f
+                    val c = inp[rowOff + sx]; rAcc = pr(c).toFloat(); gAcc = pg(c).toFloat(); bAcc = pb(c).toFloat(); wAcc = 1f
                 } else {
                     for (k in -radius..radius) {
                         val xx = (sx + k).coerceIn(0, w - 1)
                         val c = inp[rowOff + xx]
                         val wt = 1f - (abs(k).toFloat() / (radius + 1f)) * 0.6f
-                        rAcc += Color.red(c) * wt; gAcc += Color.green(c) * wt; bAcc += Color.blue(c) * wt; wAcc += wt
+                        rAcc += pr(c) * wt; gAcc += pg(c) * wt; bAcc += pb(c) * wt; wAcc += wt
                     }
                 }
                 var r = rAcc / wAcc
@@ -464,8 +466,8 @@ object ImagePipeline {
                 val cx = (sx - chromaShift).coerceIn(0, w - 1)
                 val cc = inp[rowOff + cx]
                 val yMain = 0.299f * r + 0.587f * g + 0.114f * b
-                val chromaR = Color.red(cc) - (0.299f * Color.red(cc) + 0.587f * Color.green(cc) + 0.114f * Color.blue(cc))
-                val chromaB = Color.blue(cc) - (0.299f * Color.red(cc) + 0.587f * Color.green(cc) + 0.114f * Color.blue(cc))
+                val chromaR = pr(cc) - (0.299f * pr(cc) + 0.587f * pg(cc) + 0.114f * pb(cc))
+                val chromaB = pb(cc) - (0.299f * pr(cc) + 0.587f * pg(cc) + 0.114f * pb(cc))
                 val chromaG = -(0.299f * chromaR + 0.114f * chromaB) / 0.587f
                 val chromaLoss = if (n.vhsSettings) n.vhsChromaLoss.coerceIn(0f, 1f) else 0f
                 val chromaKeep = (1f - chromaLoss).coerceIn(0f, 1f)
@@ -485,7 +487,7 @@ object ImagePipeline {
                 if (ringOn && x > 2 && x < w - 2) {
                     val left = inp[rowOff + (x - 1)]
                     val right = inp[rowOff + (x + 1)]
-                    val edge = ((Color.red(right) - Color.red(left)) + (Color.green(right) - Color.green(left)) + (Color.blue(right) - Color.blue(left))) / 3f
+                    val edge = ((pr(right) - pr(left)) + (pg(right) - pg(left)) + (pb(right) - pb(left))) / 3f
                     val osc = sin(x * ringFreq * 0.12).toFloat() * exp(-abs(edge) * 0.01f)
                     val ring = osc * edge * ringScale * (ringPower / 5f)
                     r += ring; g += ring * 0.9f; b += ring * 0.8f
@@ -538,16 +540,16 @@ object ImagePipeline {
                     val shift2 = (hsShift * amt * 0.2f).roundToInt()
                     val sx2 = (x + shift2).coerceIn(0, w - 1)
                     val c2 = inp[rowOff + sx2]
-                    r = lerp(r, Color.red(c2).toFloat(), amt * 0.4f)
-                    g = lerp(g, Color.green(c2).toFloat(), amt * 0.4f)
-                    b = lerp(b, Color.blue(c2).toFloat(), amt * 0.4f)
+                    r = lerp(r, pr(c2).toFloat(), amt * 0.4f)
+                    g = lerp(g, pg(c2).toFloat(), amt * 0.4f)
+                    b = lerp(b, pb(c2).toFloat(), amt * 0.4f)
                 }
 
                 // VHS sharpen
                 if (n.vhsSettings && n.vhsSharpenEnabled && n.vhsSharpen > 0.001f) {
                     val left = inp[rowOff + (x - 1).coerceAtLeast(0)]
                     val right = inp[rowOff + (x + 1).coerceAtMost(w - 1)]
-                    val lap = Color.red(inp[rowOff + x]) * 2 - Color.red(left) - Color.red(right)
+                    val lap = pr(inp[rowOff + x]) * 2 - pr(left) - pr(right)
                     val sAmt = n.vhsSharpen * 0.12f
                     r += lap * sAmt; g += lap * sAmt; b += lap * sAmt
                 }
@@ -555,8 +557,8 @@ object ImagePipeline {
                 // vertical scale/chroma vertical blend approximation
                 if (n.vhsSettings && n.vhsChromaVertBlend && y > 0) {
                     val up = out[(y - 1) * w + x]
-                    r = lerp(r, Color.red(up).toFloat(), 0.08f)
-                    b = lerp(b, Color.blue(up).toFloat(), 0.12f)
+                    r = lerp(r, pr(up).toFloat(), 0.08f)
+                    b = lerp(b, pb(up).toFloat(), 0.12f)
                 }
 
                 // slight preemphasis-like contrast for composite preemphasis
@@ -567,7 +569,7 @@ object ImagePipeline {
                     b = (b - 128f) * (1f + p) + 128f
                 }
 
-                out[rowOff + x] = Color.rgb(clamp255(r), clamp255(g), clamp255(b))
+                out[rowOff + x] = rgb(clamp255(r), clamp255(g), clamp255(b))
             }
         }
 
@@ -580,10 +582,10 @@ object ImagePipeline {
                     val i = y * w + x
                     val up = out[(y - 1) * w + x]
                     val dn = out[(y + 1) * w + x]
-                    blended[i] = Color.rgb(
-                        clamp255(Color.red(iVal(out, i)) * (1f - vBlend) + (Color.red(up) + Color.red(dn)) * 0.5f * vBlend),
-                        clamp255(Color.green(iVal(out, i)) * (1f - vBlend) + (Color.green(up) + Color.green(dn)) * 0.5f * vBlend),
-                        clamp255(Color.blue(iVal(out, i)) * (1f - vBlend) + (Color.blue(up) + Color.blue(dn)) * 0.5f * vBlend),
+                    blended[i] = rgb(
+                        clamp255(pr(iVal(out, i)) * (1f - vBlend) + (pr(up) + pr(dn)) * 0.5f * vBlend),
+                        clamp255(pg(iVal(out, i)) * (1f - vBlend) + (pg(up) + pg(dn)) * 0.5f * vBlend),
+                        clamp255(pb(iVal(out, i)) * (1f - vBlend) + (pb(up) + pb(dn)) * 0.5f * vBlend),
                     )
                 }
             }
@@ -626,10 +628,10 @@ object ImagePipeline {
                     expanded[(y * 2) * targetW + x] = c
                     // second line slightly darker to hint scan gap between fields
                     val dark = 0.86f
-                    expanded[(y * 2 + 1) * targetW + x] = Color.rgb(
-                        clamp255(Color.red(c) * dark),
-                        clamp255(Color.green(c) * dark),
-                        clamp255(Color.blue(c) * dark)
+                    expanded[(y * 2 + 1) * targetW + x] = rgb(
+                        clamp255(pr(c) * dark),
+                        clamp255(pg(c) * dark),
+                        clamp255(pb(c) * dark)
                     )
                 }
             }
@@ -681,12 +683,12 @@ object ImagePipeline {
                         val wx = (min(x1, sx + 1f) - max(x0, sx.toFloat())).coerceAtLeast(0f)
                         val wgt = wx * wy
                         val c = sp[sy * sw + sx]
-                        r += Color.red(c) * wgt; g += Color.green(c) * wgt; b += Color.blue(c) * wgt; a += Color.alpha(c) * wgt
+                        r += pr(c) * wgt; g += pg(c) * wgt; b += pb(c) * wgt; a += ((c ushr 24) and 0xFF) * wgt
                         wsum += wgt
                     }
                 }
                 if (wsum <= 0f) { out[y * tw + x] = sp[sy0.coerceIn(0, sh - 1) * sw + sx0.coerceIn(0, sw - 1)] }
-                else out[y * tw + x] = Color.argb(clamp255(a / wsum), clamp255(r / wsum), clamp255(g / wsum), clamp255(b / wsum))
+                else out[y * tw + x] = packRgb(clamp255f(a / wsum), clamp255f(g / wsum), clamp255f(b / wsum))
             }
         }
         return pixelsToBitmap(out, tw, th)
@@ -721,11 +723,11 @@ object ImagePipeline {
                         val sx = (ix + kx).coerceIn(0, sw - 1)
                         val wgt = wy * mitchell(fx - (ix + kx))
                         val c = sp[sy * sw + sx]
-                        r += Color.red(c) * wgt; g += Color.green(c) * wgt; b += Color.blue(c) * wgt; ws += wgt
+                        r += pr(c) * wgt; g += pg(c) * wgt; b += pb(c) * wgt; ws += wgt
                     }
                 }
                 if (ws == 0f) ws = 1f
-                out[y * tw + x] = Color.rgb(clamp255(r / ws), clamp255(g / ws), clamp255(b / ws))
+                out[y * tw + x] = rgb(clamp255(r / ws), clamp255(g / ws), clamp255(b / ws))
             }
         }
         return pixelsToBitmap(out, tw, th)
@@ -753,11 +755,11 @@ object ImagePipeline {
                         val sx = (ix + kx).coerceIn(0, sw - 1)
                         val wgt = wy * lanczos(fx - (ix + kx), a)
                         val c = sp[sy * sw + sx]
-                        r += Color.red(c) * wgt; g += Color.green(c) * wgt; b += Color.blue(c) * wgt; ws += wgt
+                        r += pr(c) * wgt; g += pg(c) * wgt; b += pb(c) * wgt; ws += wgt
                     }
                 }
                 if (ws == 0f) ws = 1f
-                out[y * tw + x] = Color.rgb(clamp255(r / ws), clamp255(g / ws), clamp255(b / ws))
+                out[y * tw + x] = rgb(clamp255(r / ws), clamp255(g / ws), clamp255(b / ws))
             }
         }
         return pixelsToBitmap(out, tw, th)
@@ -770,8 +772,8 @@ object ImagePipeline {
         val inp = src.toPixels()
         val out = IntArray(inp.size)
         val seedBase = g.tapeSeed * 1000003 + frame * 9176
-        val rnd = Random(seedBase)
-        val dropRnd = Random(seedBase xor 0x55AA)
+        val rnd = XorShift32(seedBase)
+        val dropRnd = XorShift32(seedBase xor 0x55AA)
 
         // tape/deck derived
         val tapeWear = g.tapeWear.coerceIn(0f, 1f)
@@ -922,9 +924,9 @@ object ImagePipeline {
                 }
 
                 val c = inp[srcRow + sx]
-                var r = Color.red(c).toFloat()
-                var gC = Color.green(c).toFloat()
-                var b = Color.blue(c).toFloat()
+                var r = pr(c).toFloat()
+                var gC = pg(c).toFloat()
+                var b = pb(c).toFloat()
 
                 // RF softening (horizontal blur approx on the fly)
                 if (rf && isGlitch && (rfSoft > 0.001f || rfSmear > 0.001f)) {
@@ -932,7 +934,7 @@ object ImagePipeline {
                     var rr = 0f; var gg = 0f; var bb = 0f; var n = 0
                     for (k in -rad..rad) {
                         val xx = (sx + k).coerceIn(0, w - 1)
-                        val cc = inp[srcRow + xx]; rr += Color.red(cc); gg += Color.green(cc); bb += Color.blue(cc); n++
+                        val cc = inp[srcRow + xx]; rr += pr(cc); gg += pg(cc); bb += pb(cc); n++
                     }
                     val blurR = rr / n; val blurG = gg / n; val blurB = bb / n
                     val softMix = (rfSoft * 0.65f).coerceIn(0f, 1f)
@@ -942,9 +944,9 @@ object ImagePipeline {
                         val lag = (1 + (rfSmear * 8f).roundToInt())
                         val lc = inp[srcRow + (sx - lag).coerceIn(0, w - 1)]
                         val yMain = luma(r.roundToInt(), gC.roundToInt(), b.roundToInt())
-                        val lumaLag = luma(Color.red(lc), Color.green(lc), Color.blue(lc))
-                        val cr = Color.red(lc) - lumaLag
-                        val cb = Color.blue(lc) - lumaLag
+                        val lumaLag = luma(pr(lc), pg(lc), pb(lc))
+                        val cr = pr(lc) - lumaLag
+                        val cb = pb(lc) - lumaLag
                         r = lerp(r, yMain + cr, rfSmear * 0.5f)
                         b = lerp(b, yMain + cb, rfSmear * 0.5f)
                     }
@@ -978,9 +980,9 @@ object ImagePipeline {
                     val gc = inp[srcRow + gx]
                     val gAmt = abs(ghost) * 0.35f
                     val sign = if (ghost < 0) -1f else 1f
-                    r = r + (Color.red(gc) - 128f) * gAmt * sign
-                    gC = gC + (Color.green(gc) - 128f) * gAmt * sign
-                    b = b + (Color.blue(gc) - 128f) * gAmt * sign
+                    r = r + (pr(gc) - 128f) * gAmt * sign
+                    gC = gC + (pg(gc) - 128f) * gAmt * sign
+                    b = b + (pb(gc) - 128f) * gAmt * sign
                 }
 
                 // VCR tape wear / noise
@@ -997,9 +999,9 @@ object ImagePipeline {
                             if (g.dropoutCompensation) {
                                 // repeat previous line (DOC)
                                 val prev = inp[((syBase - 1).coerceAtLeast(0)) * w + sx]
-                                r = lerp(r, Color.red(prev).toFloat(), 0.85f)
-                                gC = lerp(gC, Color.green(prev).toFloat(), 0.85f)
-                                b = lerp(b, Color.blue(prev).toFloat(), 0.85f)
+                                r = lerp(r, pr(prev).toFloat(), 0.85f)
+                                gC = lerp(gC, pg(prev).toFloat(), 0.85f)
+                                b = lerp(b, pb(prev).toFloat(), 0.85f)
                             } else {
                                 val white = rnd.nextFloat() > 0.5f
                                 val nv = if (white) 245f else 18f
@@ -1028,9 +1030,9 @@ object ImagePipeline {
                         val cShift = ((rnd.nextFloat() - 0.5f) * w * 0.12f * creases).roundToInt()
                         val csx = (sx + cShift).mod(w).let { if (it < 0) it + w else it }
                         val cc = inp[srcRow + csx]
-                        r = lerp(r, Color.red(cc).toFloat(), 0.7f)
-                        gC = lerp(gC, Color.green(cc).toFloat(), 0.7f)
-                        b = lerp(b, Color.blue(cc).toFloat(), 0.7f)
+                        r = lerp(r, pr(cc).toFloat(), 0.7f)
+                        gC = lerp(gC, pg(cc).toFloat(), 0.7f)
+                        b = lerp(b, pb(cc).toFloat(), 0.7f)
                         r += (rnd.nextFloat() - 0.5f) * 60f * creases
                     }
 
@@ -1064,9 +1066,9 @@ object ImagePipeline {
                         val hs = (headSwitch * 16f).roundToInt()
                         val hsx = (sx + hs).coerceIn(0, w - 1)
                         val hc = inp[srcRow + hsx]
-                        r = lerp(r, Color.red(hc).toFloat(), 0.5f)
-                        gC = lerp(gC, Color.green(hc).toFloat(), 0.5f)
-                        b = lerp(b, Color.blue(hc).toFloat(), 0.5f)
+                        r = lerp(r, pr(hc).toFloat(), 0.5f)
+                        gC = lerp(gC, pg(hc).toFloat(), 0.5f)
+                        b = lerp(b, pb(hc).toFloat(), 0.5f)
                     }
 
                     // vaseline smear: vertical blur-ish streaks
@@ -1074,9 +1076,9 @@ object ImagePipeline {
                         val up = inp[((syBase - 2).coerceAtLeast(0)) * w + sx]
                         val dn = inp[((syBase + 2).coerceAtMost(h - 1)) * w + sx]
                         val mix = vaseline * 0.25f
-                        r = lerp(r, (Color.red(up) + Color.red(dn)) / 2f, mix)
-                        gC = lerp(gC, (Color.green(up) + Color.green(dn)) / 2f, mix)
-                        b = lerp(b, (Color.blue(up) + Color.blue(dn)) / 2f, mix)
+                        r = lerp(r, (pr(up) + pr(dn)) / 2f, mix)
+                        gC = lerp(gC, (pg(up) + pg(dn)) / 2f, mix)
+                        b = lerp(b, (pb(up) + pb(dn)) / 2f, mix)
                     }
 
                     // edge damage darkening / tearing
@@ -1092,9 +1094,9 @@ object ImagePipeline {
                         val soften = gen * 0.08f
                         val left = inp[srcRow + (sx - 1).coerceAtLeast(0)]
                         val right = inp[srcRow + (sx + 1).coerceAtMost(w - 1)]
-                        r = lerp(r, (Color.red(left) + Color.red(right)) / 2f, soften)
-                        gC = lerp(gC, (Color.green(left) + Color.green(right)) / 2f, soften)
-                        b = lerp(b, (Color.blue(left) + Color.blue(right)) / 2f, soften)
+                        r = lerp(r, (pr(left) + pr(right)) / 2f, soften)
+                        gC = lerp(gC, (pg(left) + pg(right)) / 2f, soften)
+                        b = lerp(b, (pb(left) + pb(right)) / 2f, soften)
                     }
                 }
 
@@ -1121,7 +1123,7 @@ object ImagePipeline {
                 // hum
                 if (humMod != 0f) { r += humMod; gC += humMod; b += humMod }
 
-                out[row + x] = Color.rgb(clamp255(r), clamp255(gC), clamp255(b))
+                out[row + x] = rgb(clamp255(r), clamp255(gC), clamp255(b))
             }
         }
 
@@ -1174,9 +1176,9 @@ object ImagePipeline {
                 val sy = ((ny * k) * 0.5f + 0.5f) * (h - 1)
 
                 val sample = sampleBilinear(inp, w, h, sx, sy)
-                var r = Color.red(sample).toFloat()
-                var g = Color.green(sample).toFloat()
-                var b = Color.blue(sample).toFloat()
+                var r = pr(sample).toFloat()
+                var g = pg(sample).toFloat()
+                var b = pb(sample).toFloat()
 
                 // scanlines
                 if (effectiveScan > 0.001f) {
@@ -1214,7 +1216,7 @@ object ImagePipeline {
                 // bloom / halation
                 if (bloomSource != null) {
                     val bc = bloomSource[y * w + x]
-                    val br = Color.red(bc).toFloat(); val bg = Color.green(bc).toFloat(); val bb = Color.blue(bc).toFloat()
+                    val br = pr(bc).toFloat(); val bg = pg(bc).toFloat(); val bb = pb(bc).toFloat()
                     val l = luma(br.toInt(), bg.toInt(), bb.toInt()) / 255f
                     if (bloom > 0.001f) {
                         val bAmt = bloom * bloomMul * 0.45f * l
@@ -1243,7 +1245,7 @@ object ImagePipeline {
                 // boost
                 r *= boost; g *= boost; b *= boost
 
-                out[y * w + x] = Color.rgb(clamp255(r), clamp255(g), clamp255(b))
+                out[y * w + x] = rgb(clamp255(r), clamp255(g), clamp255(b))
             }
         }
         return pixelsToBitmap(out, w, h)
@@ -1263,7 +1265,7 @@ object ImagePipeline {
             val bot = get(c01) * (1f - tx) + get(c11) * tx
             return clamp255(top * (1f - ty) + bot * ty)
         }
-        return Color.argb(255, ch { Color.red(it) }, ch { Color.green(it) }, ch { Color.blue(it) })
+        return rgb(ch { pr(it) }, ch { pg(it) }, ch { pb(it) })
     }
 
     /* --------------------------- SCREEN LOOP ------------------------- */
@@ -1306,18 +1308,18 @@ object ImagePipeline {
                     val fbC = if (sx >= 0f && sx < w - 1 && sy >= 0f && sy < h - 1) {
                         sampleBilinear(feedback, w, h, sx, sy)
                     } else {
-                        Color.rgb(0, 0, 0)
+                        rgb(0, 0, 0)
                     }
-                    var fr = Color.red(fbC).toFloat() * colorDecay
-                    var fg = Color.green(fbC).toFloat() * colorDecay
-                    var fb = Color.blue(fbC).toFloat() * colorDecay
+                    var fr = pr(fbC).toFloat() * colorDecay
+                    var fg = pg(fbC).toFloat() * colorDecay
+                    var fb = pb(fbC).toFloat() * colorDecay
                     val luma = luma(fr.roundToInt().coerceIn(0, 255), fg.roundToInt().coerceIn(0, 255), fb.roundToInt().coerceIn(0, 255)) / 255f
                     val keyMix = if (luma < lumaKey) 0f else 1f
                     val mix = ((0.35f + ghost) * keyMix).coerceIn(0f, 1f)
-                    val br = Color.red(baseC).toFloat()
-                    val bg = Color.green(baseC).toFloat()
-                    val bb = Color.blue(baseC).toFloat()
-                    next[y * w + x] = Color.rgb(
+                    val br = pr(baseC).toFloat()
+                    val bg = pg(baseC).toFloat()
+                    val bb = pb(baseC).toFloat()
+                    next[y * w + x] = rgb(
                         clamp255(br * (1f - mix) + fr * mix),
                         clamp255(bg * (1f - mix) + fg * mix),
                         clamp255(bb * (1f - mix) + fb * mix)
