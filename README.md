@@ -25,7 +25,7 @@ Grab the DMG from [**Releases**](../../releases/latest), open it, and drag **NTS
 - If Android blocks it, allow **Install unknown apps** for the browser or file manager you used, then open the APK again.
 - This is a debug-signed build, not a Play Store release build. It installs directly, but it is not published through Google Play.
 - The Android port uses the Windows app's dark UI layout, rearranged for phones and tablets (drawer on phones, side-by-side on tablets). It includes the full settings surface: Source, Crop, Downscale, Digital video, NTSC (TV), VCR, Glitch, CRT, and Screen Loop, with the bundled presets.
-- The full image pipeline runs on-device: crop, digital camera/codec simulation, NTSC signal processing, downscale, VCR tape/deck simulation, TV/glitch reception, CRT scanline/mask/curvature/bloom rendering, and Screen Loop feedback. Exports PNG.
+- The full pipeline runs on-device: crop, digital camera/codec simulation, NTSC signal processing, downscale, VCR tape/deck simulation, TV/glitch reception, CRT scanline/mask/curvature/bloom rendering, and Screen Loop feedback. Supports still images and video (open a video, scrub/preview processed frames, export PNG or MP4 video). Optimized for faster preview/export on older phones (lower preview resolution, direct pixel processing).
 - Desktop-only pieces not in this Android build: Media Foundation video I/O, the desktop wgpu/librashader CRT GPU runtime, and the MCP/CLI desktop host.
 
 ### Requirements
