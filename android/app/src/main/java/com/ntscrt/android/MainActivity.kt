@@ -14,6 +14,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -26,6 +27,7 @@ import com.ntscrt.android.pipeline.ImagePipeline
 import com.ntscrt.android.pipeline.PresetLoader
 import com.ntscrt.android.ui.NtscrtScreen
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -63,8 +65,10 @@ private fun NtscrtApp() {
     var processed by remember { mutableStateOf<Bitmap?>(null) }
     var processing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var frameTick by remember { mutableIntStateOf(0) }
 
     val presets = remember { PresetLoader.names(context) }
+
     val openImage = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
@@ -76,17 +80,19 @@ private fun NtscrtApp() {
                 source = bitmap
                 sourceName = uri.lastPathSegment?.substringAfterLast('/') ?: "Picture"
                 error = null
+                frameTick = 0
             }
             processing = false
         }
     }
     val exportImage = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/png")) { uri: Uri? ->
-        if (uri == null || processed == null) return@rememberLauncherForActivityResult
+        val bmp = processed
+        if (uri == null || bmp == null) return@rememberLauncherForActivityResult
         scope.launch {
             val ok = withContext(Dispatchers.IO) {
                 runCatching {
                     context.contentResolver.openOutputStream(uri)?.use { out ->
-                        processed!!.compress(Bitmap.CompressFormat.PNG, 100, out)
+                        bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
                     } ?: false
                 }.getOrDefault(false)
             }
@@ -94,14 +100,32 @@ private fun NtscrtApp() {
         }
     }
 
-    LaunchedEffect(source, settings) {
+    // Live noise animation tick (desktop-style "Live noise")
+    LaunchedEffect(source, settings.liveNoise, settings.screenLoop.enabled) {
+        if (source == null) return@LaunchedEffect
+        if (!settings.liveNoise && !settings.screenLoop.enabled) return@LaunchedEffect
+        while (true) {
+            delay(140L) // ~7 fps tick for animated noise/screen loop
+            frameTick++
+        }
+    }
+
+    // Render pipeline
+    LaunchedEffect(source, settings, frameTick) {
         val input = source
         if (input == null) {
             processed = null
             return@LaunchedEffect
         }
         processing = true
-        processed = withContext(Dispatchers.Default) { ImagePipeline.process(input, settings) }
+        val frame = if (settings.liveNoise || settings.screenLoop.enabled) frameTick else 0
+        processed = withContext(Dispatchers.Default) {
+            runCatching { ImagePipeline.process(input, settings, frame) }
+                .getOrElse {
+                    error = "Render error: ${it.message}"
+                    null
+                }
+        }
         processing = false
     }
 
@@ -120,17 +144,18 @@ private fun NtscrtApp() {
             sourceName = null
             processed = null
             error = null
+            frameTick = 0
         },
         onPreset = { name ->
             scope.launch {
                 runCatching { PresetLoader.load(context, name, settings) }
-                    .onSuccess { settings = it }
+                    .onSuccess { settings = it; frameTick = 0 }
                     .onFailure { error = "Preset failed: ${it.message}" }
             }
         },
         onExport = {
             if (processed == null) Toast.makeText(context, "Open a picture first", Toast.LENGTH_SHORT).show()
-            else exportImage.launch("ntscrt.png")
+            else exportImage.launch("ntscrt-${settings.presetName ?: "export"}.png")
         }
     )
 }
