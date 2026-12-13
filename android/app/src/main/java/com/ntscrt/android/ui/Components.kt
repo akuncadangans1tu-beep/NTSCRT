@@ -47,7 +47,7 @@ fun Subheading(text: String) {
 }
 
 @Composable
-fun ToggleRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit, help: String? = null) {
+fun ToggleRow(label: String, checked: Boolean, help: String? = null, onChange: (Boolean) -> Unit) {
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Checkbox(checked, onChange, Modifier.size(30.dp))
@@ -112,7 +112,7 @@ fun <T> ChipRow(items: List<T>, selected: T, label: (T) -> String, onSelected: (
 }
 
 @Composable
-fun ChoiceRow(label: String, options: List<String>, selected: Int, onSelected: (Int) -> Unit, help: String? = null) {
+fun ChoiceRow(label: String, options: List<String>, selected: Int, help: String? = null, onSelected: (Int) -> Unit) {
     Column(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(label, color = Color(0xFFD1CBC3), fontSize = 12.sp, modifier = Modifier.weight(1f))
